@@ -35,27 +35,76 @@ Xuất kết quả bằng Markdown gồm:
 
 ## 2. Business Rules do AI trả về
 
-```text
-# Business Rules
+# Tài Liệu Đặc Tả & Phân Tích Logic: Module Cart (Guai-api)
 
-## BR-01: Kiểm tra sự tồn tại của sản phẩm
-Hệ thống chỉ cho phép thêm sản phẩm vào giỏ hàng nếu sản phẩm tồn tại trong cơ sở dữ liệu. Nếu không tồn tại, hệ thống trả về lỗi "Product not found".
+**Vai trò thực hiện:** Senior System Analyst
+**Đối tượng phân tích:** Phương thức `addToCart()` trong `CartService.java`
 
-## BR-02: Kiểm tra số lượng hợp lệ
-Giá trị quantity phải là số nguyên dương lớn hơn 0. Nếu quantity nhỏ hơn hoặc bằng 0 hoặc là số âm, hệ thống từ chối yêu cầu và trả về thông báo lỗi.
+---
 
-## BR-03: Kiểm tra tồn kho
-Số lượng sản phẩm yêu cầu thêm không được vượt quá số lượng tồn kho hiện có. Nếu vượt quá, hệ thống từ chối thao tác và thông báo số lượng tồn kho khả dụng.
+## 1. Logic Issues Found (Các Lỗ Hổng Logic Phát Hiện)
 
-## BR-04: Kiểm tra tổng số lượng trong giỏ hàng
-Nếu sản phẩm đã tồn tại trong giỏ hàng, tổng số lượng sau khi cộng thêm không được lớn hơn số lượng tồn kho. Nếu vượt quá giới hạn, hệ thống không cập nhật giỏ hàng và trả về thông báo phù hợp.
+Dựa trên quá trình phân tích mã nguồn hàm `addToCart()`, hệ thống đang thiếu hụt nghiêm trọng các khâu kiểm duyệt (validation) dữ liệu trước khi thay đổi trạng thái giỏ hàng. Cụ thể:
 
-## BR-05: Không cho phép lưu dữ liệu không hợp lệ
-Chỉ thực hiện lưu hoặc cập nhật CartItem khi tất cả các điều kiện kiểm tra đều hợp lệ. Nếu có bất kỳ lỗi nào, dữ liệu trong giỏ hàng phải được giữ nguyên.
+1. **Thiếu kiểm tra tính hợp lệ của số lượng đầu vào (Quantity Validation):**
+   - Mã nguồn hiện tại chấp nhận các giá trị `quantity <= 0` hoặc giá trị âm.
+   - **Hậu quả:** Kẻ gian có thể truyền `quantity = -5` để giảm số lượng sản phẩm trái phép, phá vỡ tính toàn vẹn dữ liệu đơn hàng hoặc làm âm tổng tiền giỏ hàng (Bug gian lận thanh toán).
+2. **Bỏ qua xác thực trạng thái sản phẩm (Product Status/Existence Check):**
+   - Không kiểm tra xem `productId` truyền lên có thực sự tồn tại trong Database hay không, hoặc sản phẩm có đang ở trạng thái ngừng kinh doanh (`Inactive`/`Out of Stock`) hay không.
+   - **Hậu quả:** Người dùng có thể mua được các sản phẩm đã bị xóa hoặc ngưng bán.
+3. **Không kiểm tra số lượng tồn kho (Inventory Constraint):**
+   - Không so sánh `quantity` yêu cầu với số lượng tồn kho (stock) hiện tại của sản phẩm.
+   - **Hậu quả:** Hệ thống cho phép khách hàng đặt số lượng vượt xa khả năng cung ứng của kho hàng.
+4. **Lỗ hổng cộng dồn số lượng vượt tồn kho (Cumulative Quantity Overflow):**
+   - Khi sản phẩm đã tồn tại trong giỏ, thuật toán cộng dồn (ví dụ: `item.getQuantity() + quantity`) được thực thi mà không có sự đối chiếu lại với kho.
+   - **Hậu quả:** Kho chỉ còn 5 sản phẩm. Khách đã thêm 3 cái vào giỏ trước đó, sau đó tiếp tục gọi API thêm 4 cái nữa. Tổng trong giỏ là 7 > 5 (tồn kho) nhưng hệ thống vẫn chấp nhận ghi nhận.
 
-## BR-06: Đảm bảo tính nhất quán dữ liệu
-Mọi thao tác thêm sản phẩm vào giỏ hàng phải đảm bảo dữ liệu giữa giỏ hàng và tồn kho luôn nhất quán, tránh trường hợp người dùng đặt số lượng vượt quá khả năng cung cấp.
+---
 
-## BR-07: Ghi nhận lỗi xử lý
-Các trường hợp thêm sản phẩm không hợp lệ cần được ghi log để hỗ trợ theo dõi, kiểm tra và xử lý các sự cố phát sinh trong hệ thống.
-```
+## 2. Business Rules (Quy Tắc Nghiệp Vụ)
+
+Bảng quy tắc dưới đây được thiết kế theo chuẩn SRS để đội ngũ phát triển (Dev) làm căn cứ triển khai bản vá lỗi cho `CartService.java`:
+
+| Mã Quy Tắc      | Điều kiện kiểm tra (Conditions)                                                                                         | Hành động của hệ thống (System Actions)                     | Thông báo lỗi trả về (Error Message)                                                            |
+| :-------------- | :---------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
+| **BR-CART-001** | Số lượng truyền vào (`quantity`) bắt buộc phải là số nguyên dương (`> 0`).                                              | Bắn ngoại lệ `IllegalArgumentException` / Hủy thao tác ghi. | _"Số lượng sản phẩm yêu cầu không hợp lệ. Vui lòng chọn số lượng lớn hơn 0."_                   |
+| **BR-CART-002** | Sản phẩm truy vấn được từ `productId` phải tồn tại trong DB và có trạng thái hoạt động (`status == ACTIVE`).            | Bắn ngoại lệ `ResourceNotFoundException` / Hủy thao tác.    | _"Sản phẩm không tồn tại hoặc đã ngừng kinh doanh."_                                            |
+| **BR-CART-003** | Số lượng thêm mới (`quantity`) phải nhỏ hơn hoặc bằng số tồn kho hiện tại (`product.getStock()`).                       | Bắn ngoại lệ `OutOfStockException`.                         | _"Không đủ hàng. Sản phẩm này chỉ còn tối đa {stock} cái trong kho."_                           |
+| **BR-CART-004** | Tổng số lượng cộng dồn: `(Số lượng đang có trong giỏ + quantity)` **<=** `product.getStock()`.                          | Bắn ngoại lệ `OutOfStockException` chặn lưu thay đổi.       | _"Giỏ hàng của bạn đã có {current_qty} sản phẩm. Kho chỉ còn {stock} cái, không thể thêm nữa."_ |
+| **BR-CART-005** | _(Quy tắc bổ sung)_ Giới hạn số lượng mua tối đa cho mỗi mã sản phẩm trên một user là `MAX_ITEMS_PER_PRODUCT` (vd: 50). | Bắn ngoại lệ giới hạn mua hàng chống gian lận/đầu cơ.       | _"Bạn chỉ được phép mua tối đa 50 sản phẩm loại này trong một đơn hàng."_                       |
+
+---
+
+## 3. Expected Validation Flow (Luồng Kiểm Tra Hợp Lệ Đề Xuất)
+
+Để giải quyết triệt để các lỗ hổng trên, cấu trúc logic của phương thức `addToCart()` cần được refactor lại theo luồng các bước tuần tự (Fail-fast validation) như sau:
+
+**Bước 1: Kiểm tra tính hợp lệ của Request**
+
+- Kiểm tra `quantity > 0` (Áp dụng **BR-CART-001**).
+- Nếu sai: Return Error 400 Bad Request.
+
+**Bước 2: Lấy và xác thực thông tin Sản phẩm (Product)**
+
+- Query DB lấy `Product` theo `productId`.
+- Kiểm tra `Product` có tồn tại và trạng thái là `ACTIVE` (Áp dụng **BR-CART-002**).
+- Nếu sai: Return Error 404/400.
+
+**Bước 3: Xác định số lượng hiện tại trong giỏ**
+
+- Khởi tạo biến `currentCartQty = 0`.
+- Query DB lấy thông tin `Cart` của User hiện tại.
+- Tìm `CartItem` tương ứng với `productId` trong `Cart`. Nếu tồn tại, cập nhật `currentCartQty = cartItem.getQuantity()`.
+
+**Bước 4: Kiểm tra ràng buộc Tồn kho (Inventory Validation)**
+
+- Tính toán tổng số lượng dự kiến: `totalRequestedQty = currentCartQty + quantity`.
+- So sánh `totalRequestedQty` với `product.getStock()` (Áp dụng **BR-CART-003** & **BR-CART-004**).
+- Nếu `totalRequestedQty > product.getStock()`: Return Error 409 Conflict hoặc 400 Bad Request kèm thông báo số lượng tồn kho còn lại.
+
+**Bước 5: Xử lý lưu trữ (Persist Data)**
+
+- Nếu `CartItem` đã tồn tại: Gọi `cartItem.setQuantity(totalRequestedQty)`.
+- Nếu `CartItem` chưa tồn tại: Tạo mới `CartItem` với `quantity`.
+- Lưu `CartItem` (và cập nhật tổng tiền `Cart` nếu cần) xuống Database.
+- Trả về HTTP 200 OK cùng dữ liệu giỏ hàng mới nhất cho Client.
